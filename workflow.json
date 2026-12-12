@@ -1,0 +1,159 @@
+{
+  "name": "Document Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Document Extraction",
+        "formDescription": "Sample Invoice",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Document",
+              "fieldType": "file",
+              "acceptFileTypes": "pdf",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [
+        -752,
+        0
+      ],
+      "id": "55c1bc33-5557-43f5-9d85-065cd5e819f1",
+      "name": "On form submission"
+    },
+    {
+      "parameters": {
+        "operation": "binaryToPropery",
+        "binaryPropertyName": "Document",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        -528,
+        0
+      ],
+      "id": "7d8c0c5e-8d75-40ed-87a5-2be60924b7ab",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [\n    {\n      \"role\": \"user\",\n      \"parts\": [\n        {\n          \"inline_data\": {\n            \"mime_type\": \"application/pdf\",\n            \"data\": \"{{ $json.data }}\"\n          }\n        },\n        {\n          \"text\": \"Extract the fields from this business document. Return only JSON that matches the schema. Use YYYY-MM-DD for dates. Use plain numbers without currency symbols or thousands separators. Leave a field empty if the document does not state it. Never invent values.\"\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"temperature\": 0,\n    \"responseMimeType\": \"application/json\",\n    \"responseJsonSchema\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"document_type\": { \"type\": \"string\", \"enum\": [\"invoice\", \"order_confirmation\", \"other\"] },\n        \"document_number\": { \"type\": \"string\" },\n        \"document_date\": { \"type\": \"string\", \"description\": \"YYYY-MM-DD\" },\n        \"due_date\": { \"type\": \"string\", \"description\": \"YYYY-MM-DD, empty if not stated\" },\n        \"supplier_name\": { \"type\": \"string\" },\n        \"supplier_vat_id\": { \"type\": \"string\", \"description\": \"Empty if not stated\" },\n        \"customer_name\": { \"type\": \"string\" },\n        \"currency\": { \"type\": \"string\", \"description\": \"ISO code, for example EUR\" },\n        \"line_items\": {\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"object\",\n            \"properties\": {\n              \"description\": { \"type\": \"string\" },\n              \"quantity\": { \"type\": \"number\" },\n              \"unit_price\": { \"type\": \"number\" },\n              \"amount\": { \"type\": \"number\" }\n            },\n            \"required\": [\"description\", \"quantity\", \"unit_price\", \"amount\"]\n          }\n        },\n        \"net_total\": { \"type\": \"number\" },\n        \"vat_rate\": { \"type\": \"number\", \"description\": \"Percent, for example 19\" },\n        \"vat_amount\": { \"type\": \"number\" },\n        \"gross_total\": { \"type\": \"number\" }\n      },\n      \"required\": [\"document_type\", \"document_number\", \"document_date\", \"supplier_name\", \"customer_name\", \"currency\", \"line_items\", \"net_total\", \"vat_rate\", \"vat_amount\", \"gross_total\"]\n    }\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -304,
+        0
+      ],
+      "id": "d7fd7264-b56c-4cf1-b5c0-b84771570e50",
+      "name": "HTTP Request",
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = ($json.candidates?.[0]?.content?.parts ?? [])\n  .map((p) => p.text ?? '')\n  .join('')\n  .trim();\n\nlet d = {};\ntry {\n  d = JSON.parse(raw);\n} catch (e) {\n  d = {};\n}\n\nconst r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;\nconst orNull = (v) => (v === undefined || v === null || v === '' ? null : v);\nconst issues = [];\n\nif (Object.keys(d).length === 0) {\n  issues.push('The model did not return valid JSON');\n}\n\nfor (const field of ['document_number', 'document_date', 'supplier_name', 'customer_name', 'currency']) {\n  if (!d[field]) issues.push(`Missing ${field.replace(/_/g, ' ')}`);\n}\n\nif (d.document_type === 'invoice' && !d.supplier_vat_id) {\n  issues.push('Missing supplier VAT ID');\n}\n\nconst items = Array.isArray(d.line_items) ? d.line_items : [];\nif (items.length === 0) issues.push('No line items found');\n\nfor (const item of items) {\n  const expected = r2(Number(item.quantity) * Number(item.unit_price));\n  if (Math.abs(expected - r2(item.amount)) > 0.01) {\n    issues.push(`Line \"${item.description}\": ${item.quantity} x ${item.unit_price} is ${expected}, not ${r2(item.amount)}`);\n  }\n}\n\nconst itemsSum = r2(items.reduce((sum, item) => sum + Number(item.amount || 0), 0));\nif (Math.abs(itemsSum - r2(d.net_total)) > 0.01) {\n  issues.push(`Line items add up to ${itemsSum}, but net total is ${r2(d.net_total)}`);\n}\n\nconst expectedVat = r2((Number(d.net_total) * Number(d.vat_rate)) / 100);\nif (Math.abs(expectedVat - r2(d.vat_amount)) > 0.02) {\n  issues.push(`VAT ${r2(d.vat_amount)} does not match ${d.vat_rate}% of net total (${expectedVat})`);\n}\n\nconst expectedGross = r2(r2(d.net_total) + r2(d.vat_amount));\nif (Math.abs(expectedGross - r2(d.gross_total)) > 0.01) {\n  issues.push(`Total ${r2(d.gross_total)} does not match net + VAT (${expectedGross})`);\n}\n\nconst formItem = $('On form submission').first();\nconst fileName = formItem.binary ? Object.values(formItem.binary)[0]?.fileName ?? '' : '';\n\nreturn {\n  json: {\n    file_name: fileName,\n    document_type: orNull(d.document_type),\n    document_number: orNull(d.document_number),\n    document_date: orNull(d.document_date),\n    due_date: orNull(d.due_date),\n    supplier_name: orNull(d.supplier_name),\n    supplier_vat_id: orNull(d.supplier_vat_id),\n    customer_name: orNull(d.customer_name),\n    currency: orNull(d.currency),\n    net_total: r2(d.net_total),\n    vat_rate: r2(d.vat_rate),\n    vat_amount: r2(d.vat_amount),\n    gross_total: r2(d.gross_total),\n    line_items: items,\n    status: issues.length === 0 ? 'Passed' : 'Needs review',\n    issues,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        0
+      ],
+      "id": "5b4cc286-9738-4b72-9025-74a2860dcfd3",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "tableId": "extracted_documents",
+        "dataToSend": "autoMapInputData"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        112,
+        0
+      ],
+      "id": "a131e6f5-2199-4a77-9caf-46f36040fee2",
+      "name": "Create a row",
+      "credentials": {
+        "supabaseApi": {
+          "name": "Supabase account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Create a row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}

@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "properties": {
+    "document_type": { "type": "string", "enum": ["invoice", "order_confirmation", "other"] },
+    "document_number": { "type": "string" },
+    "document_date": { "type": "string", "description": "YYYY-MM-DD" },
+    "due_date": { "type": "string", "description": "YYYY-MM-DD, empty if not stated" },
+    "supplier_name": { "type": "string" },
+    "supplier_vat_id": { "type": "string", "description": "Empty if not stated" },
+    "customer_name": { "type": "string" },
+    "currency": { "type": "string", "description": "ISO code, for example EUR" },
+    "line_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": { "type": "string" },
+          "quantity": { "type": "number" },
+          "unit_price": { "type": "number" },
+          "amount": { "type": "number" }
+        },
+        "required": ["description", "quantity", "unit_price", "amount"]
+      }
+    },
+    "net_total": { "type": "number" },
+    "vat_rate": { "type": "number", "description": "Percent, for example 19" },
+    "vat_amount": { "type": "number" },
+    "gross_total": { "type": "number" }
+  },
+  "required": [
+    "document_type", "document_number", "document_date", "supplier_name",
+    "customer_name", "currency", "line_items", "net_total", "vat_rate",
+    "vat_amount", "gross_total"
+  ]
+}
